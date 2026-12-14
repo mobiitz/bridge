@@ -34,25 +34,38 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build site
+      - name: Load public bridge configuration
         env:
           VITE_WALLETCONNECT_PROJECT_ID: ${{ secrets.VITE_WALLETCONNECT_PROJECT_ID || vars.VITE_WALLETCONNECT_PROJECT_ID }}
+          VITE_RELAYER_URL: ${{ secrets.VITE_RELAYER_URL || vars.VITE_RELAYER_URL }}
+          BRIDGE_ENV_CONFIG: ${{ vars.ENV }}
+        run: |
+          node --input-type=module <<'EOF'
+          import { appendFileSync } from 'node:fs';
+          import { parseEnv } from 'node:util';
+
+          const config = parseEnv(process.env.BRIDGE_ENV_CONFIG || '');
+          const relayUrl = (process.env.VITE_RELAYER_URL || config.VITE_RELAYER_URL)?.trim();
+          const projectId = (process.env.VITE_WALLETCONNECT_PROJECT_ID || config.VITE_WALLETCONNECT_PROJECT_ID)?.trim();
+          const relay = URL.canParse(relayUrl) ? new URL(relayUrl) : null;
+
+          if (!relay || relay.protocol !== 'https:' || relay.username || relay.password || relay.search || relay.hash) {
+            throw new Error('Set VITE_RELAYER_URL to the public HTTPS URL of the TAOT relay.');
+          }
+          if (!/^[a-f0-9]{32}$/i.test(projectId ?? '')) {
+            throw new Error('Set VITE_WALLETCONNECT_PROJECT_ID for bridge.buytaot.com.');
+          }
+
+          appendFileSync(process.env.GITHUB_ENV, `VITE_RELAYER_URL=${relay.href}\nVITE_WALLETCONNECT_PROJECT_ID=${projectId}\n`);
+          EOF
+
+      - name: Build site
+        env:
           VITE_BASE_RPC_URL: ${{ vars.VITE_BASE_RPC_URL }}
           VITE_BASE_FALLBACK_RPC_URL: ${{ vars.VITE_BASE_FALLBACK_RPC_URL }}
           VITE_ROBINHOOD_RPC_URL: ${{ vars.VITE_ROBINHOOD_RPC_URL }}
           VITE_ROBINHOOD_FALLBACK_RPC_URL: ${{ vars.VITE_ROBINHOOD_FALLBACK_RPC_URL }}
-          VITE_RELAYER_URL: ${{ secrets.VITE_RELAYER_URL || vars.VITE_RELAYER_URL }}
-        run: |
-          node --input-type=module <<'EOF'
-          const { VITE_RELAYER_URL, VITE_WALLETCONNECT_PROJECT_ID } = process.env;
-          if (!VITE_RELAYER_URL || new URL(VITE_RELAYER_URL).protocol !== 'https:') {
-            throw new Error('Set VITE_RELAYER_URL to the HTTPS URL of the TAOT relay.');
-          }
-          if (!VITE_WALLETCONNECT_PROJECT_ID?.trim()) {
-            throw new Error('Set VITE_WALLETCONNECT_PROJECT_ID for bridge.buytaot.com.');
-          }
-          EOF
-          npm run build
+        run: npm run build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
