@@ -1,172 +1,72 @@
+import { formatUnits } from 'viem';
+import { baseNetwork, robinhoodNetwork, TOKEN_DECIMALS } from '../../shared/bridge.js';
 import {
-  chainMeta,
-  type BridgePhase,
-  type RelayStatusRecord,
   getExplorerTxUrl,
   shortAddress,
+  type BridgePhase,
+  type BridgeRequestMessage,
+  type RelayStatusRecord,
 } from '../lib/bridge';
 
-type BridgeIntent = {
-  account: string;
-  amount: string;
-  destinationChainId: number;
-  id?: string;
-  recipient: string;
-  sourceChainId: number;
-};
-
 type StatusPanelProps = {
-  approvalSatisfied: boolean;
-  bridgeIntent: BridgeIntent | null;
+  phase: BridgePhase;
+  request: BridgeRequestMessage;
+  requestId?: string;
   relayError: string;
   relayRecord: RelayStatusRecord | null;
-  phase: BridgePhase;
-  onRetryRelay: () => void;
+  onRetry?: () => void;
 };
 
-const phaseLabel: Record<BridgePhase, string> = {
-  idle: 'Waiting for a bridge request',
-  confirming_approval: 'Waiting for token approval',
-  awaiting_signature: 'Waiting for a bridge signature',
-  submitting_request: 'Submitting to the relay',
-  relay_processing: 'Relay is processing',
-  completed: 'Bridge completed',
-  failed: 'Bridge failed',
+const phaseLabels: Record<BridgePhase, string> = {
+  idle: 'Transfer status',
+  confirming_approval: 'Waiting for approval',
+  awaiting_signature: 'Waiting for your signature',
+  submitting_request: 'Submitting transfer',
+  relay_processing: 'Transfer in progress',
+  completed: 'Transfer delivered',
+  failed: 'Transfer needs attention',
 };
 
-export function StatusPanel({
-  approvalSatisfied,
-  bridgeIntent,
-  relayError,
-  relayRecord,
-  phase,
-  onRetryRelay,
-}: StatusPanelProps) {
-  const sourceChain =
-    bridgeIntent && chainMeta[bridgeIntent.sourceChainId]
-      ? chainMeta[bridgeIntent.sourceChainId]
-      : null;
-  const destinationChain =
-    bridgeIntent && chainMeta[bridgeIntent.destinationChainId]
-      ? chainMeta[bridgeIntent.destinationChainId]
-      : null;
-  const hasFailedRecord =
-    relayRecord?.status === 'failed_burn' ||
-    relayRecord?.status === 'failed_mint' ||
-    phase === 'failed';
-  const isCompleted = relayRecord?.status === 'completed' || phase === 'completed';
-  const burnCompleted =
-    relayRecord?.status === 'burn_confirmed' ||
-    relayRecord?.status === 'mint_submitted' ||
-    relayRecord?.status === 'completed';
-  const mintSubmitted =
-    relayRecord?.status === 'mint_submitted' || relayRecord?.status === 'completed';
-  const progressTone = hasFailedRecord ? 'failed' : isCompleted ? 'success' : 'live';
-
-  if (!bridgeIntent) {
-    return null;
-  }
-
-  const progressSteps = [
-    { done: approvalSatisfied, label: 'Approval' },
-    { done: burnCompleted, label: `Burn on ${sourceChain?.label ?? 'Source'}` },
-    { done: mintSubmitted, label: `Mint on ${destinationChain?.label ?? 'Destination'}` },
-    { done: isCompleted, label: 'Delivered' },
+export function StatusPanel({ phase, request, requestId, relayError, relayRecord, onRetry }: StatusPanelProps) {
+  const sourceId = Number(request.sourceChainId);
+  const destinationId = Number(request.destinationChainId);
+  const [source, destination] = sourceId === baseNetwork.id
+    ? [baseNetwork, robinhoodNetwork] : [robinhoodNetwork, baseNetwork];
+  const status = relayRecord?.status;
+  const complete = status === 'completed';
+  const burnConfirmed = complete || status === 'burn_confirmed' || status === 'mint_submitted' || status === 'failed_mint';
+  const steps = [
+    { label: 'Authorize transfer', done: Boolean(requestId) },
+    { label: `Burn on ${source.name}`, done: burnConfirmed },
+    { label: `Deliver on ${destination.name}`, done: complete },
   ];
-  const progressPercent = progressSteps.filter((step) => step.done).length * 25;
-  const activeStepIndex = isCompleted
-    ? progressSteps.length - 1
-    : progressSteps.findIndex((step) => !step.done);
+  const activeStep = steps.findIndex((step) => !step.done);
 
   return (
-    <section className="status-panel">
-      <div className="status-panel__summary">
-        <div>
-          <span className="status-panel__label">Transfer Route</span>
-          <strong className="status-panel__title">
-            {sourceChain?.label} to {destinationChain?.label}
-          </strong>
-        </div>
-        <span
-          className={`status-chip status-chip--${hasFailedRecord ? 'failed' : isCompleted ? 'success' : 'live'}`}
-        >
-          {phaseLabel[phase]}
-        </span>
+    <section className="status-panel" aria-label="Transfer status">
+      <div className="status-heading">
+        <h3 role="status">{phaseLabels[phase]}</h3>
+        <strong>{formatUnits(request.amount, TOKEN_DECIMALS)} TAOT</strong>
       </div>
-
-      <div className="status-progress">
-        <div className="status-progress__header">
-          <span className="status-progress__label">Bridge Progress</span>
-          <strong className={`status-progress__percent status-progress__percent--${progressTone}`}>
-            {progressPercent}%
-          </strong>
-        </div>
-        <div className={`status-progress__track status-progress__track--${progressTone}`}>
-          <div
-            className={`status-progress__fill status-progress__fill--${progressTone}${!hasFailedRecord && !isCompleted ? ' status-progress__fill--animated' : ''}`}
-            style={{ width: `${progressPercent}%` }}
-          />
-        </div>
-        <div className="status-progress__steps">
-          {progressSteps.map((step, index) => {
-            const isActive = index === activeStepIndex && !step.done && !hasFailedRecord;
-
-            return (
-              <div
-                key={step.label}
-                className={`status-progress__step${step.done ? ' status-progress__step--done' : ''}${isActive ? ' status-progress__step--active' : ''}${hasFailedRecord && !step.done ? ' status-progress__step--failed' : ''}`}
-              >
-                <span className="status-progress__step-index">{index + 1}</span>
-                <span className="status-progress__step-label">{step.label}</span>
-              </div>
-            );
-          })}
-        </div>
+      <ol className="progress-steps">
+        {steps.map(({ label, done }, index) => (
+          <li key={label} className={done ? 'complete' : ''} aria-current={index === activeStep ? 'step' : undefined}>
+            <span className="step-mark" aria-hidden="true">{done ? '✓' : ''}</span>
+            {label}
+          </li>
+        ))}
+      </ol>
+      <div className="transfer-details">
+        <span title={request.recipient}>Recipient {shortAddress(request.recipient)}</span>
+        {requestId && <span title={requestId}>Request {shortAddress(requestId)}</span>}
       </div>
-
-      <div className="status-grid">
-        <div className="status-card">
-          <span className="status-card__label">Amount</span>
-          <strong>{bridgeIntent.amount} mBTC</strong>
-        </div>
-        <div className="status-card">
-          <span className="status-card__label">Recipient</span>
-          <strong>{shortAddress(relayRecord?.recipient || bridgeIntent.recipient)}</strong>
-        </div>
-        <div className="status-card">
-          <span className="status-card__label">Request</span>
-          <strong>{shortAddress(bridgeIntent.id)}</strong>
-        </div>
+      <div className="explorer-links">
+        {relayRecord?.burnTxHash && <a href={getExplorerTxUrl(sourceId, relayRecord.burnTxHash)} target="_blank" rel="noreferrer">View burn transaction ↗</a>}
+        {relayRecord?.mintTxHash && <a href={getExplorerTxUrl(destinationId, relayRecord.mintTxHash)} target="_blank" rel="noreferrer">View mint transaction ↗</a>}
       </div>
-
-      <div className="tx-links">
-        {relayRecord?.burnTxHash && (
-          <a
-            href={getExplorerTxUrl(bridgeIntent.sourceChainId, relayRecord.burnTxHash)}
-            target="_blank"
-            rel="noreferrer"
-          >
-            View burn tx
-          </a>
-        )}
-        {relayRecord?.mintTxHash && (
-          <a
-            href={getExplorerTxUrl(bridgeIntent.destinationChainId, relayRecord.mintTxHash)}
-            target="_blank"
-            rel="noreferrer"
-          >
-            View mint tx
-          </a>
-        )}
-      </div>
-
-      {relayRecord?.error && <p className="error-banner">{relayRecord.error}</p>}
-      {relayError && <p className="error-banner">{relayError}</p>}
-
-      {!isCompleted && bridgeIntent.id && (
-        <button className="secondary-button" type="button" onClick={onRetryRelay}>
-          Re-submit signed bridge request
-        </button>
+      {(relayError || relayRecord?.error) && <p className="error-banner" role="alert">{relayError || relayRecord?.error}</p>}
+      {onRetry && phase === 'failed' && (
+        <button className="ghost-button" type="button" onClick={onRetry}>Retry signed request</button>
       )}
     </section>
   );

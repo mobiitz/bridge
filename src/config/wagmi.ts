@@ -1,65 +1,45 @@
 import { getDefaultConfig } from '@rainbow-me/rainbowkit';
+import { defineChain } from 'viem';
 import { fallback, http } from 'wagmi';
-import { base, mainnet } from 'wagmi/chains';
+import { baseNetwork, BRIDGE_NAME, robinhoodNetwork } from '../../shared/bridge.js';
 
-export const supportedChains = [mainnet, base] as const;
+function walletChain<Id extends number>(network: {
+  id: Id;
+  name: string;
+  rpcUrl: string;
+  explorerName: string;
+  explorerUrl: string;
+}) {
+  return defineChain({
+    id: network.id,
+    name: network.name,
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    rpcUrls: { default: { http: [network.rpcUrl] } },
+    blockExplorers: { default: { name: network.explorerName, url: network.explorerUrl } },
+  });
+}
 
-const fallbackProjectId = 'replace-with-walletconnect-project-id';
-const walletConnectProjectId =
-  import.meta.env.VITE_WALLETCONNECT_PROJECT_ID || fallbackProjectId;
-
-export const walletConnectConfigured =
-  walletConnectProjectId !== fallbackProjectId;
-
-const defaultRpcFallbacks: Record<number, string[]> = {
-  [mainnet.id]: [
-    'https://rpc.flashbots.net/fast',
-    'https://ethereum-rpc.publicnode.com',
-  ],
-  [base.id]: [
-    'https://base.meowrpc.com',
-    'https://base.llamarpc.com',
-  ],
-};
-
-function createRpcTransport(
-  chain: (typeof supportedChains)[number],
-  primaryUrl?: string,
-  fallbackUrl?: string,
-) {
-  const urls = [
-    primaryUrl,
-    fallbackUrl,
-    ...defaultRpcFallbacks[chain.id],
-    ...chain.rpcUrls.default.http,
-  ].filter((url, index, allUrls): url is string => Boolean(url) && allUrls.indexOf(url) === index);
-
-  const transports = urls.map((url) => http(url));
-
-  if (transports.length > 1) {
-    return fallback(
-      transports as [ReturnType<typeof http>, ...Array<ReturnType<typeof http>>],
-    );
-  }
-
-  return transports[0] ?? http();
+function rpcTransport(defaultUrl: string, primary?: string, backup?: string) {
+  const urls = [...new Set([primary, backup, defaultUrl].filter((url): url is string => Boolean(url)))];
+  return fallback(urls.map((url) => http(url)));
 }
 
 export const wagmiConfig = getDefaultConfig({
-  appName: 'mBTC Bridge',
-  projectId: walletConnectProjectId,
-  chains: supportedChains,
-  ssr: false,
+  appName: BRIDGE_NAME,
+  appUrl: 'https://bridge.buytaot.com',
+  appIcon: 'https://bridge.buytaot.com/taot.png',
+  projectId: import.meta.env.VITE_WALLETCONNECT_PROJECT_ID || 'local-development',
+  chains: [walletChain(baseNetwork), walletChain(robinhoodNetwork)],
   transports: {
-    [mainnet.id]: createRpcTransport(
-      mainnet,
-      import.meta.env.VITE_ETHEREUM_RPC_URL,
-      import.meta.env.VITE_ETHEREUM_FALLBACK_RPC_URL,
-    ),
-    [base.id]: createRpcTransport(
-      base,
+    [baseNetwork.id]: rpcTransport(
+      baseNetwork.rpcUrl,
       import.meta.env.VITE_BASE_RPC_URL,
       import.meta.env.VITE_BASE_FALLBACK_RPC_URL,
+    ),
+    [robinhoodNetwork.id]: rpcTransport(
+      robinhoodNetwork.rpcUrl,
+      import.meta.env.VITE_ROBINHOOD_RPC_URL,
+      import.meta.env.VITE_ROBINHOOD_FALLBACK_RPC_URL,
     ),
   },
 });

@@ -1,8 +1,15 @@
-import type { Address } from 'viem';
-import { formatUnits, hashTypedData } from 'viem';
-import { base, mainnet } from 'wagmi/chains';
+import { hashTypedData, isAddressEqual, type Address, type Hex } from 'viem';
+import {
+  baseNetwork,
+  bridgeDomain,
+  bridgeRequestTypes,
+  BRIDGE_NAME,
+  BRIDGE_VERSION,
+  robinhoodNetwork,
+  TOKEN_ADDRESS,
+} from '../../shared/bridge.js';
 
-export type BridgeDirection = 'eth-to-base' | 'base-to-eth';
+export type BridgeDirection = 'base-to-robinhood' | 'robinhood-to-base';
 
 export type BridgePhase =
   | 'idle'
@@ -13,72 +20,30 @@ export type BridgePhase =
   | 'completed'
   | 'failed';
 
-export type RelayStatus =
-  | 'pending'
-  | 'burn_submitted'
-  | 'burn_confirmed'
-  | 'mint_submitted'
-  | 'completed'
-  | 'failed_burn'
-  | 'failed_mint';
-
 export type RelayStatusRecord = {
-  account: string;
-  amount: string;
   burnBlockNumber?: number;
   burnTxHash?: string;
-  completedAt?: string;
-  destinationChainId: number;
-  deadline: number;
   error?: string;
   id: string;
-  mintBlockNumber?: number;
   mintTxHash?: string;
-  nonce: string;
   recipient: string;
-  sourceChainId: number;
-  status: RelayStatus;
-  updatedAt?: string;
+  status:
+    | 'pending'
+    | 'burn_submitted'
+    | 'burn_confirmed'
+    | 'mint_submitted'
+    | 'completed'
+    | 'failed_burn'
+    | 'failed_mint';
 };
 
-type ChainMeta = {
-  badge: string;
-  explorerTxBaseUrl: string;
-  label: string;
-  accent: string;
+export type RelayConfig = {
+  bridgeName: string;
+  bridgeVersion: string;
+  chains: { chainId: number; tokenAddress: Address }[];
+  operatorAddress: Address;
+  requestTtlSeconds: number;
 };
-
-export const chainMeta: Record<number, ChainMeta> = {
-  [mainnet.id]: {
-    badge: 'ETH',
-    explorerTxBaseUrl: 'https://etherscan.io/tx/',
-    label: 'Ethereum',
-    accent: '#0e7a6d',
-  },
-  [base.id]: {
-    badge: 'BASE',
-    explorerTxBaseUrl: 'https://basescan.org/tx/',
-    label: 'Base',
-    accent: '#0052ff',
-  },
-};
-
-const tokenAddresses: Partial<Record<number, Address>> = {
-  [mainnet.id]: normalizeAddress(import.meta.env.VITE_ETHEREUM_TOKEN_ADDRESS),
-  [base.id]: normalizeAddress(import.meta.env.VITE_BASE_TOKEN_ADDRESS),
-};
-
-export const bridgeRequestTypes = {
-  BridgeRequest: [
-    { name: 'account', type: 'address' },
-    { name: 'recipient', type: 'address' },
-    { name: 'amount', type: 'uint256' },
-    { name: 'sourceChainId', type: 'uint256' },
-    { name: 'destinationChainId', type: 'uint256' },
-    { name: 'nonce', type: 'bytes32' },
-    { name: 'deadline', type: 'uint256' },
-  ],
-} as const;
 
 export type BridgeRequestMessage = {
   account: Address;
@@ -86,61 +51,34 @@ export type BridgeRequestMessage = {
   amount: bigint;
   sourceChainId: bigint;
   destinationChainId: bigint;
-  nonce: `0x${string}`;
+  nonce: Hex;
   deadline: bigint;
 };
 
 export function getRoute(direction: BridgeDirection) {
-  if (direction === 'eth-to-base') {
-    return {
-      directionLabel: 'Ethereum to Base',
-      sourceChainId: mainnet.id,
-      destinationChainId: base.id,
-    };
-  }
-
-  return {
-    directionLabel: 'Base to Ethereum',
-    sourceChainId: base.id,
-    destinationChainId: mainnet.id,
-  };
-}
-
-export function getTokenAddress(chainId: number) {
-  return tokenAddresses[chainId];
+  return direction === 'base-to-robinhood'
+    ? { source: baseNetwork, destination: robinhoodNetwork }
+    : { source: robinhoodNetwork, destination: baseNetwork };
 }
 
 export function getRelayBaseUrl() {
-  return import.meta.env.VITE_RELAYER_URL?.replace(/\/$/, '') ?? '';
+  return import.meta.env.VITE_RELAYER_URL?.trim().replace(/\/+$/, '') || '';
 }
 
-export function getBridgeOperatorAddress() {
-  return normalizeAddress(import.meta.env.VITE_BRIDGE_OPERATOR_ADDRESS);
-}
-
-export function getBridgeRequestTtlSeconds() {
-  const rawValue = import.meta.env.VITE_BRIDGE_REQUEST_TTL_SECONDS;
-
-  if (!rawValue) {
-    return 900;
-  }
-
-  const parsed = Number.parseInt(rawValue, 10);
-
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    return 900;
-  }
-
-  return parsed;
+export function matchesBridge(config: RelayConfig) {
+  return (
+    config.bridgeName === BRIDGE_NAME &&
+    config.bridgeVersion === BRIDGE_VERSION &&
+    config.chains.length === 2 &&
+    [baseNetwork.id, robinhoodNetwork.id].every((id) =>
+      config.chains.some((chain) => chain.chainId === id && isAddressEqual(chain.tokenAddress, TOKEN_ADDRESS)),
+    )
+  );
 }
 
 export function buildBridgeTypedData(message: BridgeRequestMessage) {
   return {
-    domain: {
-      name: 'MBTC Bridge',
-      version: '1',
-      chainId: Number(message.sourceChainId),
-    },
+    domain: bridgeDomain(Number(message.sourceChainId)),
     primaryType: 'BridgeRequest' as const,
     types: bridgeRequestTypes,
     message,
@@ -152,63 +90,20 @@ export function getBridgeRequestId(message: BridgeRequestMessage) {
 }
 
 export function getExplorerTxUrl(chainId: number, txHash: string) {
-  const baseUrl = chainMeta[chainId]?.explorerTxBaseUrl;
-
-  if (!baseUrl) {
-    return '#';
-  }
-
-  return `${baseUrl}${txHash}`;
+  const network = chainId === baseNetwork.id ? baseNetwork : robinhoodNetwork;
+  return `${network.explorerUrl}/tx/${txHash}`;
 }
 
-export function shortAddress(address?: string, size = 6) {
-  if (!address) {
-    return '--';
-  }
-
-  return `${address.slice(0, size)}...${address.slice(-4)}`;
-}
-
-export function formatAmount(value?: string) {
-  if (!value) {
-    return '0';
-  }
-
-  const parsed = Number(value);
-
-  if (!Number.isFinite(parsed)) {
-    return value;
-  }
-
-  return new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: 6,
-  }).format(parsed);
-}
-
-export function formatTokenAmount(value: bigint | string | undefined, decimals?: number) {
-  if (value === undefined || decimals === undefined) {
-    return '--';
-  }
-
-  return formatAmount(formatUnits(BigInt(value), decimals));
+export function shortAddress(address: string) {
+  return `${address.slice(0, 6)}…${address.slice(-4)}`;
 }
 
 export function phaseFromRelayRecord(record: RelayStatusRecord): BridgePhase {
   if (record.status === 'completed') {
     return 'completed';
   }
-
   if (record.status === 'failed_burn' || record.status === 'failed_mint') {
     return 'failed';
   }
-
   return 'relay_processing';
-}
-
-function normalizeAddress(value?: string): Address | undefined {
-  if (!value || !value.startsWith('0x')) {
-    return undefined;
-  }
-
-  return value as Address;
 }

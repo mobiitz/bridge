@@ -16,10 +16,10 @@ createRoot(document.getElementById('root')!).render(
       <QueryClientProvider client={queryClient}>
         <RainbowKitProvider
           theme={darkTheme({
-            accentColor: '#6da8ff',
-            accentColorForeground: '#020617',
+            accentColor: '#245fc6',
+            accentColorForeground: '#f8fbff',
             borderRadius: 'large',
-            fontStack: 'rounded',
+            fontStack: 'system',
             overlayBlur: 'small',
           })}
         >

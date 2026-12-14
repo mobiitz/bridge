@@ -1,783 +1,423 @@
-import { ConnectButton } from '@rainbow-me/rainbowkit';
-import { useEffect, useState } from 'react';
+import { ConnectButton, useConnectModal } from '@rainbow-me/rainbowkit';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
+  BaseError,
+  bytesToHex,
+  erc20Abi,
   formatUnits,
   isAddress,
-  keccak256,
   parseUnits,
-  stringToHex,
-  type Address,
+  zeroAddress,
   type Hex,
 } from 'viem';
 import {
   useAccount,
-  useChainId,
   usePublicClient,
   useReadContract,
   useSignTypedData,
   useSwitchChain,
   useWriteContract,
 } from 'wagmi';
-import { mbtcAbi } from './abi/mbtc';
+import { bridgeNetworks, TOKEN_ADDRESS, TOKEN_DECIMALS, TOKEN_SYMBOL } from '../shared/bridge.js';
 import { StatusPanel } from './components/StatusPanel';
-import { walletConnectConfigured } from './config/wagmi';
 import {
   buildBridgeTypedData,
-  chainMeta,
-  formatAmount,
-  getBridgeOperatorAddress,
   getBridgeRequestId,
-  getBridgeRequestTtlSeconds,
   getRelayBaseUrl,
   getRoute,
-  getTokenAddress,
+  matchesBridge,
   phaseFromRelayRecord,
-  shortAddress,
   type BridgeDirection,
   type BridgePhase,
   type BridgeRequestMessage,
+  type RelayConfig,
   type RelayStatusRecord,
 } from './lib/bridge';
-import logoSrc from '../MBTC_light.png';
 
-type BridgeIntent = {
-  account: Address;
-  amount: string;
-  amountRaw: string;
-  destinationChainId: number;
-  deadline?: number;
-  id?: Hex;
-  nonce?: Hex;
-  recipient: Address;
-  signature?: Hex;
-  sourceChainId: number;
-};
-
-type RelayBridgeResponse = {
-  record?: RelayStatusRecord;
-  error?: string;
-};
-
-type RelayConfigResponse = {
-  operatorAddress?: Address;
-  requestTtlSeconds?: number;
-};
-
-const activeBridgePhases: BridgePhase[] = [
-  'confirming_approval',
-  'awaiting_signature',
-  'submitting_request',
-  'relay_processing',
-];
+const relayUrl = getRelayBaseUrl();
+const logoUrl = `${import.meta.env.BASE_URL}taot.png`;
+const percentages = [25, 50, 75, 100];
 
 function App() {
-  const [direction, setDirection] = useState<BridgeDirection>('eth-to-base');
+  const [direction, setDirection] = useState<BridgeDirection>('base-to-robinhood');
   const [amount, setAmount] = useState('');
-  const [recipient, setRecipient] = useState('');
-  const [bridgeIntent, setBridgeIntent] = useState<BridgeIntent | null>(null);
-  const [bridgePhase, setBridgePhase] = useState<BridgePhase>('idle');
+  const [recipient, setRecipient] = useState<string | null>(null);
+  const [phase, setPhase] = useState<BridgePhase>('idle');
   const [formError, setFormError] = useState('');
   const [relayError, setRelayError] = useState('');
   const [relayRecord, setRelayRecord] = useState<RelayStatusRecord | null>(null);
-  const [relayConfig, setRelayConfig] = useState<RelayConfigResponse | null>(null);
+  const [relayConfig, setRelayConfig] = useState<RelayConfig | null>(null);
+  const [signedRequest, setSignedRequest] = useState<{ message: BridgeRequestMessage; signature: Hex } | null>(null);
+  const [request, setRequest] = useState<BridgeRequestMessage | null>(null);
+  const [contractCopied, setContractCopied] = useState(false);
 
-  const relayBaseUrl = getRelayBaseUrl();
-  const route = getRoute(direction);
-  const activeChainId = useChainId();
-  const { address, isConnected } = useAccount();
+  const { source, destination } = getRoute(direction);
+  const { address, chainId, isConnected } = useAccount();
+  const { openConnectModal } = useConnectModal();
   const { switchChainAsync, isPending: isSwitching } = useSwitchChain();
-  const { signTypedDataAsync, isPending: isSigning } = useSignTypedData();
-  const sourcePublicClient = usePublicClient({ chainId: route.sourceChainId });
-  const { writeContractAsync, isPending: isWriting } = useWriteContract();
+  const { signTypedDataAsync } = useSignTypedData();
+  const { writeContractAsync } = useWriteContract();
+  const sourceClient = usePublicClient({ chainId: source.id });
+  const operator = relayConfig?.operatorAddress;
+  const wrongNetwork = isConnected && chainId !== source.id;
+  const busy = isSwitching || ['confirming_approval', 'awaiting_signature', 'submitting_request', 'relay_processing'].includes(phase);
+  const requestId = signedRequest ? getBridgeRequestId(signedRequest.message) : undefined;
+  const relayStatus = relayRecord?.status;
+  const rawAmount = parseAmount(amount);
 
-  const sourceTokenAddress = getTokenAddress(route.sourceChainId);
-  const destinationTokenAddress = getTokenAddress(route.destinationChainId);
-  const bridgeOperatorAddress =
-    relayConfig?.operatorAddress || getBridgeOperatorAddress();
-  const requestTtlSeconds =
-    relayConfig?.requestTtlSeconds || getBridgeRequestTtlSeconds();
-  const wrongNetwork = isConnected && activeChainId !== route.sourceChainId;
-  const hasActiveBridgeFlow =
-    bridgeIntent !== null && activeBridgePhases.includes(bridgePhase);
-  const allowanceArgs =
-    address && bridgeOperatorAddress
-      ? ([address, bridgeOperatorAddress] as const)
-      : undefined;
-
-  const { data: sourceDecimals } = useReadContract({
-    abi: mbtcAbi,
-    address: sourceTokenAddress,
-    chainId: route.sourceChainId,
-    functionName: 'decimals',
-    query: {
-      enabled: Boolean(sourceTokenAddress),
-    },
-  });
-
-  const { data: sourceSymbol } = useReadContract({
-    abi: mbtcAbi,
-    address: sourceTokenAddress,
-    chainId: route.sourceChainId,
-    functionName: 'symbol',
-    query: {
-      enabled: Boolean(sourceTokenAddress),
-    },
-  });
-
-  const {
-    data: sourceAllowance,
-    refetch: refetchAllowance,
-  } = useReadContract({
-    abi: mbtcAbi,
-    address: sourceTokenAddress,
-    chainId: route.sourceChainId,
-    functionName: 'allowance',
-    args: allowanceArgs,
-    query: {
-      enabled: Boolean(sourceTokenAddress && allowanceArgs),
-    },
-  });
-
-  const {
-    data: sourceBalanceValue,
-    refetch: refetchSourceBalance,
-  } = useReadContract({
-    abi: mbtcAbi,
-    address: sourceTokenAddress,
-    chainId: route.sourceChainId,
+  const { data: balance, refetch: refetchBalance } = useReadContract({
+    abi: erc20Abi,
+    address: TOKEN_ADDRESS,
+    chainId: source.id,
     functionName: 'balanceOf',
     args: address ? [address] : undefined,
-    query: {
-      enabled: Boolean(address && sourceTokenAddress),
-    },
+    query: { enabled: Boolean(address) },
   });
-  const sourceTokenDecimals =
-    sourceDecimals !== undefined ? Number(sourceDecimals) : 18;
-  const sourceTokenSymbol = sourceSymbol || 'MBTC';
+
+  const { data: allowance, refetch: refetchAllowance } = useReadContract({
+    abi: erc20Abi,
+    address: TOKEN_ADDRESS,
+    chainId: source.id,
+    functionName: 'allowance',
+    args: address && operator ? [address, operator] : undefined,
+    query: { enabled: Boolean(address && operator) },
+  });
 
   useEffect(() => {
-    if (address && !recipient) {
-      setRecipient(address);
-    }
-  }, [address, recipient]);
+    if (!relayUrl) return;
+    const controller = new AbortController();
+    let timer: number;
 
-  useEffect(() => {
-    setFormError('');
-    setRelayError('');
-  }, [direction, activeChainId]);
-
-  useEffect(() => {
-    if (!relayBaseUrl) {
-      return;
-    }
-
-    let cancelled = false;
-
-    async function loadRelayConfig() {
+    async function loadConfig() {
       try {
-        const response = await fetch(`${relayBaseUrl}/api/config`);
-        const payload = (await response.json()) as RelayConfigResponse;
-
-        if (!response.ok || cancelled) {
+        const response = await fetch(`${relayUrl}/api/config`, { signal: controller.signal });
+        if (!response.ok) throw new Error('Relay unavailable');
+        const config = (await response.json()) as RelayConfig;
+        if (
+          matchesBridge(config) &&
+          isAddress(config.operatorAddress) && config.operatorAddress !== zeroAddress &&
+          Number.isSafeInteger(config.requestTtlSeconds) && config.requestTtlSeconds > 0
+        ) {
+          if (!controller.signal.aborted) setRelayConfig(config);
           return;
         }
-
-        setRelayConfig(payload);
       } catch {
-        if (!cancelled) {
-          setRelayConfig(null);
-        }
+        if (controller.signal.aborted) return;
       }
+      timer = window.setTimeout(() => void loadConfig(), 15000);
     }
 
-    void loadRelayConfig();
-
+    void loadConfig();
     return () => {
-      cancelled = true;
+      controller.abort();
+      window.clearTimeout(timer);
     };
-  }, [relayBaseUrl]);
-
-  const bridgeRequestId = bridgeIntent?.id;
+  }, []);
 
   useEffect(() => {
-    if (!bridgeRequestId || !relayBaseUrl) {
-      return;
-    }
-
-    let cancelled = false;
+    if (!requestId || (phase !== 'relay_processing' && !(phase === 'failed' && !relayStatus))) return;
+    const controller = new AbortController();
+    let timer: number;
 
     async function pollStatus() {
       try {
-        const url = new URL(`${relayBaseUrl}/api/status/${bridgeRequestId}`);
-        const response = await fetch(url.toString());
-        const payload = (await response.json()) as { record: RelayStatusRecord | null };
+        const response = await fetch(`${relayUrl}/api/status/${requestId}`, { signal: controller.signal });
+        if (!response.ok) throw new Error('Relay unavailable');
+        const { record } = (await response.json()) as { record: RelayStatusRecord | null };
+        if (controller.signal.aborted) return;
 
-        if (!response.ok || !payload.record || cancelled) {
-          return;
-        }
-
-        setRelayRecord(payload.record);
-        setBridgePhase(phaseFromRelayRecord(payload.record));
-
-        if (payload.record.status === 'completed') {
+        if (record) {
           setRelayError('');
-          void refetchAllowance();
-          void refetchSourceBalance();
+          setRelayRecord(record);
+          const nextPhase = phaseFromRelayRecord(record);
+          setPhase(nextPhase);
+          if (nextPhase === 'completed') {
+            void refetchAllowance();
+            void refetchBalance();
+          }
+          if (nextPhase !== 'relay_processing') return;
         }
       } catch {
-        if (!cancelled && bridgePhase === 'submitting_request') {
-          setBridgePhase('relay_processing');
-        }
+        if (controller.signal.aborted) return;
       }
+      timer = window.setTimeout(() => void pollStatus(), 10000);
     }
 
     void pollStatus();
-    const timerId = window.setInterval(() => {
-      void pollStatus();
-    }, 12000);
-
     return () => {
-      cancelled = true;
-      window.clearInterval(timerId);
+      controller.abort();
+      window.clearTimeout(timer);
     };
-  }, [
-    bridgePhase,
-    bridgeRequestId,
-    refetchAllowance,
-    refetchSourceBalance,
-    relayBaseUrl,
-  ]);
+  }, [phase, relayStatus, requestId, refetchAllowance, refetchBalance]);
 
-  useEffect(() => {
-    void refetchAllowance();
-    void refetchSourceBalance();
-  }, [direction, refetchAllowance, refetchSourceBalance]);
-
-  async function handleDirectionChange(nextDirection: BridgeDirection) {
-    if (nextDirection === direction || controlsDisabled) {
-      return;
-    }
-
-    setFormError('');
+  async function submitToRelay(message: BridgeRequestMessage, signature: Hex) {
     setRelayError('');
-
-    const nextRoute = getRoute(nextDirection);
-
-    if (isConnected && activeChainId !== nextRoute.sourceChainId) {
-      try {
-        await switchChainAsync({ chainId: nextRoute.sourceChainId });
-      } catch (error) {
-        setFormError(toErrorMessage(error));
-        return;
-      }
-    }
-
-    setDirection(nextDirection);
-  }
-
-  async function submitToRelay(intent: BridgeIntent) {
-    if (!relayBaseUrl || !intent.signature || !intent.nonce || !intent.deadline) {
-      return;
-    }
-
-    setRelayError('');
-    setBridgePhase('submitting_request');
-
+    setPhase('submitting_request');
     try {
-      const response = await fetch(`${relayBaseUrl}/api/bridge`, {
+      const response = await fetch(`${relayUrl}/api/bridge`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          account: intent.account,
-          amount: intent.amountRaw,
-          deadline: intent.deadline,
-          destinationChainId: intent.destinationChainId,
-          nonce: intent.nonce,
-          recipient: intent.recipient,
-          signature: intent.signature,
-          sourceChainId: intent.sourceChainId,
+          ...message,
+          amount: message.amount.toString(),
+          sourceChainId: Number(message.sourceChainId),
+          destinationChainId: Number(message.destinationChainId),
+          deadline: Number(message.deadline),
+          signature,
         }),
       });
-
-      const payload = (await response.json()) as RelayBridgeResponse;
-
-      if (!response.ok) {
-        throw new Error(payload.error || 'Relay rejected the bridge request.');
+      const payload = (await response.json()) as { record?: RelayStatusRecord; error?: string };
+      if (!response.ok || !payload.record) {
+        throw new Error(payload.error || 'The relay could not accept the bridge request.');
       }
-
-      const nextRecord = payload.record ?? null;
-
-      if (nextRecord) {
-        setRelayRecord(nextRecord);
-        setBridgePhase(phaseFromRelayRecord(nextRecord));
-        return;
+      setRelayRecord(payload.record);
+      const nextPhase = phaseFromRelayRecord(payload.record);
+      setPhase(nextPhase);
+      if (nextPhase === 'completed') {
+        void refetchAllowance();
+        void refetchBalance();
       }
-
-      setBridgePhase('relay_processing');
     } catch (error) {
-      setBridgePhase('failed');
-      setRelayError(toErrorMessage(error));
+      setPhase('failed');
+      setRelayError(errorMessage(error));
     }
   }
 
-  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     setFormError('');
-    setRelayError('');
-    setRelayRecord(null);
-
-    if (!isConnected || !address) {
-      setFormError('Connect a wallet before starting the bridge.');
+    if (!address || !isConnected) {
+      openConnectModal?.();
       return;
     }
-
-    if (hasActiveBridgeFlow) {
-      setFormError('Wait for the current bridge request to finish before starting another route.');
-      return;
-    }
-
-    if (!sourceTokenAddress || !destinationTokenAddress) {
-      setFormError('Token addresses are not configured yet.');
-      return;
-    }
-
-    if (!relayBaseUrl) {
-      setFormError('Set VITE_RELAYER_URL so the frontend can reach the bridge relay.');
-      return;
-    }
-
-    if (!bridgeOperatorAddress) {
-      setFormError('The bridge operator address is not configured yet.');
-      return;
-    }
-
     if (wrongNetwork) {
       try {
-        await switchChainAsync({ chainId: route.sourceChainId });
+        await switchChainAsync({ chainId: source.id });
       } catch (error) {
-        setFormError(toErrorMessage(error));
+        setFormError(errorMessage(error));
       }
       return;
     }
+    if (!relayConfig || !operator || !sourceClient) return;
 
-    if (!sourcePublicClient) {
-      setFormError('Source-chain client is still loading.');
+    if (rawAmount === null || rawAmount <= 0n) {
+      setFormError(`Enter a positive ${TOKEN_SYMBOL} amount with up to ${TOKEN_DECIMALS} decimal places.`);
+      return;
+    }
+    if (balance === undefined || allowance === undefined) {
+      setFormError(`Waiting for balance and allowance data from ${source.name}.`);
+      return;
+    }
+    if (rawAmount > balance) {
+      setFormError(`Amount exceeds your ${TOKEN_SYMBOL} balance on ${source.name}.`);
       return;
     }
 
-    if (sourceAllowance === undefined) {
-      setFormError('Allowance data is still loading.');
+    const destinationAddress = recipient?.trim() || address;
+    if (!isAddress(destinationAddress) || destinationAddress === zeroAddress) {
+      setFormError('Enter a valid destination wallet address.');
       return;
     }
 
-    let parsedAmount: bigint;
-
-    try {
-      parsedAmount = parseUnits(amount, sourceTokenDecimals);
-    } catch {
-      setFormError('Enter a valid amount.');
-      return;
-    }
-
-    if (parsedAmount <= 0n) {
-      setFormError('Amount must be greater than zero.');
-      return;
-    }
-
-    if (sourceBalanceValue === undefined) {
-      setFormError('Balance data is still loading.');
-      return;
-    }
-
-    if (parsedAmount > sourceBalanceValue) {
-      setFormError(`Amount exceeds your ${sourceTokenSymbol} balance on ${sourceChain.label}.`);
-      return;
-    }
-
-    const normalizedRecipient = recipient.trim() || address;
-
-    if (!normalizedRecipient || !isAddress(normalizedRecipient)) {
-      setFormError('Enter a valid destination address.');
-      return;
-    }
-
-    const draftIntent: BridgeIntent = {
+    const message: BridgeRequestMessage = {
       account: address,
-      amount,
-      amountRaw: parsedAmount.toString(),
-      destinationChainId: route.destinationChainId,
-      recipient: normalizedRecipient,
-      sourceChainId: route.sourceChainId,
+      recipient: destinationAddress,
+      amount: rawAmount,
+      sourceChainId: BigInt(source.id),
+      destinationChainId: BigInt(destination.id),
+      nonce: bytesToHex(window.crypto.getRandomValues(new Uint8Array(32))),
+      deadline: 0n,
     };
-
-    setBridgeIntent(draftIntent);
+    setRequest(message);
+    setSignedRequest(null);
+    setRelayRecord(null);
+    setRelayError('');
 
     try {
-      if (sourceAllowance < parsedAmount) {
-        setBridgePhase('confirming_approval');
-
-        const approvalTxHash = await writeContractAsync({
-          abi: mbtcAbi,
-          address: sourceTokenAddress,
-          args: [bridgeOperatorAddress, parsedAmount],
-          chainId: route.sourceChainId,
+      if (allowance < rawAmount) {
+        setPhase('confirming_approval');
+        const hash = await writeContractAsync({
+          account: address,
+          abi: erc20Abi,
+          address: TOKEN_ADDRESS,
+          args: [operator, rawAmount],
+          chainId: source.id,
           functionName: 'approve',
         });
-
-        const approvalReceipt = await sourcePublicClient.waitForTransactionReceipt({
-          confirmations: 1,
-          hash: approvalTxHash,
-        });
-
-        if (approvalReceipt.status !== 'success') {
-          throw new Error('Approval transaction reverted.');
-        }
-
+        const receipt = await sourceClient.waitForTransactionReceipt({ hash });
+        if (receipt.status !== 'success') throw new Error('The approval transaction reverted.');
         await refetchAllowance();
       }
 
-      setBridgePhase('awaiting_signature');
-
-      const nonce = keccak256(
-        stringToHex(`${window.crypto.randomUUID()}-${Date.now()}-${route.sourceChainId}`),
-      );
-      const deadline = Math.floor(Date.now() / 1000) + requestTtlSeconds;
-      const requestMessage: BridgeRequestMessage = {
-        account: address,
-        amount: parsedAmount,
-        deadline: BigInt(deadline),
-        destinationChainId: BigInt(route.destinationChainId),
-        nonce,
-        recipient: normalizedRecipient,
-        sourceChainId: BigInt(route.sourceChainId),
-      };
-      const signature = await signTypedDataAsync(buildBridgeTypedData(requestMessage));
-      const signedIntent: BridgeIntent = {
-        ...draftIntent,
-        deadline,
-        id: getBridgeRequestId(requestMessage),
-        nonce,
-        signature,
-      };
-
-      setBridgeIntent(signedIntent);
-      setBridgePhase('submitting_request');
-      await submitToRelay(signedIntent);
+      setPhase('awaiting_signature');
+      message.deadline = BigInt(Math.floor(Date.now() / 1000) + relayConfig.requestTtlSeconds);
+      const signature = await signTypedDataAsync({ ...buildBridgeTypedData(message), account: address });
+      setSignedRequest({ message, signature });
+      await submitToRelay(message, signature);
     } catch (error) {
-      setBridgePhase('failed');
-      setFormError(toErrorMessage(error));
+      setPhase('failed');
+      setFormError(errorMessage(error));
     }
   }
 
-  const sourceChain = chainMeta[route.sourceChainId];
-  const destinationChain = chainMeta[route.destinationChainId];
-  const sourceBalanceDecimals =
-    sourceTokenDecimals;
-  const routeScopedBridgeIntent = isRouteMatch(bridgeIntent, route)
-    ? bridgeIntent
-    : null;
-  const routeScopedRelayRecord = isRouteMatch(relayRecord, route) ? relayRecord : null;
-  const routeScopedPhase =
-    routeScopedBridgeIntent || routeScopedRelayRecord ? bridgePhase : 'idle';
-  const controlsDisabled = isWriting || isSigning || isSwitching || hasActiveBridgeFlow;
-  const bridgeIndicatorTone =
-    routeScopedPhase === 'failed' || Boolean(formError || relayError) ? 'failed' : 'live';
-  const bridgeIndicatorLabel =
-    bridgeIndicatorTone === 'failed'
-      ? 'Attention'
-      : routeScopedBridgeIntent || routeScopedRelayRecord
-        ? 'In Flight'
-        : 'Online';
-  const bridgeButtonLabel = wrongNetwork
-    ? `Switch to ${sourceChain.label}`
-    : bridgePhase === 'confirming_approval'
-      ? 'Waiting for approval confirmation'
-      : bridgePhase === 'awaiting_signature' || isSigning
-        ? 'Confirm bridge signature'
-        : bridgePhase === 'submitting_request'
-          ? 'Submitting bridge request'
-          : sourceAllowance !== undefined &&
-              isValidPositiveAmount(amount, sourceTokenDecimals) &&
-              sourceAllowance < parseUnits(amount, sourceTokenDecimals)
-            ? `Approve ${sourceTokenSymbol}`
-            : 'Sign and bridge';
-  const balanceLabel =
-    sourceBalanceValue !== undefined &&
-    sourceBalanceDecimals !== undefined
-      ? `${formatAmount(formatUnits(sourceBalanceValue, sourceBalanceDecimals))} ${sourceTokenSymbol}`
-      : '--';
+  function reverseRoute() {
+    setDirection(direction === 'base-to-robinhood' ? 'robinhood-to-base' : 'base-to-robinhood');
+    setFormError('');
+  }
+
+  const actionLabel = isSwitching ? `Switching to ${source.name}…`
+    : !isConnected ? 'Connect wallet'
+    : wrongNetwork ? `Switch to ${source.name}`
+    : phase === 'confirming_approval' ? 'Confirming approval…'
+    : phase === 'awaiting_signature' ? 'Sign in your wallet…'
+    : phase === 'submitting_request' ? 'Submitting request…'
+    : phase === 'relay_processing' ? 'Transfer in progress…'
+    : rawAmount !== null && allowance !== undefined && allowance < rawAmount ? 'Approve and bridge'
+    : 'Bridge TAOT';
+
   return (
-    <div className="app-shell">
-      <div className="page-background" />
-      <div className="background-blur background-blur--left" />
-      <div className="background-blur background-blur--right" />
-
-      <main className="layout">
-        <section className="panel hero-panel">
-          <div className="brand-card">
-            <div className="brand-card__top">
-              <img src={logoSrc} alt="MAGA Bitcoin logo" className="brand-logo" />
-            </div>
-            <div className="brand-card__copy">
-              <div className={`brand-status brand-status--${bridgeIndicatorTone}`}>
-                <span className="brand-status__dot" />
-                <span className="brand-status__label">MBTC Bridge Status</span>
-                <strong>{bridgeIndicatorLabel}</strong>
+    <div className="layout-shell">
+      <aside className="side-rail" aria-label="TAOT navigation">
+        <a className="rail-brand" href="https://buytaot.com/" aria-label="TAOT home">
+          <img className="brand-logo" src={logoUrl} alt="" width="58" height="58" />
+          <span>TAOT</span>
+        </a>
+        <nav className="rail-nav">
+          <a href="https://buytaot.com/">Home</a>
+          <a href="https://buytaot.com/tokenomics.html">Tokenomics</a>
+          <a href="https://buytaot.com/wallets.html">Wallets</a>
+          <a href="https://bridge.buytaot.com/" aria-current="page">Bridge</a>
+        </nav>
+      </aside>
+      <main className="main-stage">
+        <div className="bridge-layout">
+          <div className="overview">
+            <section className="flag-panel" aria-labelledby="page-title">
+              <div className="flag-stripes" aria-hidden="true"><span /><span /><span /><span /><span /></div>
+              <div className="hero-copy">
+                <img className="hero-logo" src={logoUrl} alt="" width="112" height="112" />
+                <h1 id="page-title">TAOT Bridge</h1>
+                <p>Move TAOT between Base and Robinhood Chain in either direction.</p>
               </div>
-              <p>
-                Welcome to the $MBTC Bridge, where we can move our $MBTC
-                tokens from the Ethereum Network, to the Base Network, and vice
-                versa!
-              </p>
-            </div>
-          </div>
-
-          <StatusPanel
-            approvalSatisfied={Boolean(
-              routeScopedRelayRecord ||
-                routeScopedBridgeIntent?.id ||
-                (routeScopedBridgeIntent &&
-                  sourceAllowance !== undefined &&
-                  BigInt(routeScopedBridgeIntent.amountRaw) > 0n &&
-                  sourceAllowance >= BigInt(routeScopedBridgeIntent.amountRaw)),
-            )}
-            bridgeIntent={routeScopedBridgeIntent}
-            phase={routeScopedPhase}
-            relayError={relayError}
-            relayRecord={routeScopedRelayRecord}
-            onRetryRelay={() => {
-              if (routeScopedBridgeIntent) {
-                setBridgePhase('submitting_request');
-                void submitToRelay(routeScopedBridgeIntent);
-              }
-            }}
-          />
-          <div className="wallet-row">
-            <ConnectButton />
-            <div className="wallet-details">
-              <span>Connected wallet</span>
-              <strong>{address ? shortAddress(address) : 'No wallet connected'}</strong>
-            </div>
-          </div>
-
-          <div className="contract-grid">
-            <div className="contract-card">
-              <span>{sourceChain.label} token</span>
-              <strong>{sourceTokenAddress ? shortAddress(sourceTokenAddress) : 'Not configured'}</strong>
-            </div>
-            <div className="contract-card">
-              <span>{destinationChain.label} token</span>
-              <strong>
-                {destinationTokenAddress
-                  ? shortAddress(destinationTokenAddress)
-                  : 'Not configured'}
-              </strong>
-            </div>
-          </div>
-        </section>
-
-        <section className="panel bridge-panel">
-          <div className="route-toggle">
-            <button
-              className={direction === 'eth-to-base' ? 'route-toggle__button route-toggle__button--active' : 'route-toggle__button'}
-              type="button"
-              disabled={controlsDisabled}
-              onClick={() => {
-                void handleDirectionChange('eth-to-base');
-              }}
-            >
-              Ethereum to Base
-            </button>
-            <button
-              className={direction === 'base-to-eth' ? 'route-toggle__button route-toggle__button--active' : 'route-toggle__button'}
-              type="button"
-              disabled={controlsDisabled}
-              onClick={() => {
-                void handleDirectionChange('base-to-eth');
-              }}
-            >
-              Base to Ethereum
-            </button>
-          </div>
-
-          <form className="bridge-form" onSubmit={handleSubmit}>
-            <label className="field">
-              <div className="field__header">
-                <span>Amount to bridge</span>
-                <small>
-                  Balance:{' '}
-                  <strong>{balanceLabel}</strong>
-                </small>
-              </div>
-              <input
-                disabled={controlsDisabled}
-                inputMode="decimal"
-                onChange={(event) => setAmount(event.target.value)}
-                placeholder="0.00"
-                type="text"
-                value={amount}
-              />
-              <div className="quick-fill-row">
-                {([25, 50, 75] as const).map((percentage) => (
-                  <button
-                    key={percentage}
-                    className="quick-fill-button"
-                    disabled={
-                      controlsDisabled || !sourceBalanceValue || sourceBalanceValue <= 0n
-                    }
-                    onClick={() => {
-                      if (!sourceBalanceValue) {
-                        return;
-                      }
-
-                      fillAmountFromBalance(
-                        percentage,
-                        sourceBalanceValue,
-                        sourceBalanceDecimals,
-                        setAmount,
-                      );
-                    }}
-                    type="button"
-                  >
-                    {percentage}%
-                  </button>
-                ))}
-                <button
-                  className="quick-fill-button quick-fill-button--max"
-                  disabled={
-                    controlsDisabled || !sourceBalanceValue || sourceBalanceValue <= 0n
+            </section>
+            <section className="contract-panel panel" aria-labelledby="contract-title">
+              <div className="contract-heading">
+                <h2 id="contract-title">TAOT contract</h2>
+                <button className="ghost-button" type="button" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(TOKEN_ADDRESS);
+                    setContractCopied(true);
+                  } catch {
+                    setContractCopied(false);
                   }
-                  onClick={() => {
-                    if (!sourceBalanceValue) {
-                      return;
-                    }
-
-                    fillAmountFromBalance(
-                      'max',
-                      sourceBalanceValue,
-                      sourceBalanceDecimals,
-                      setAmount,
-                    );
-                  }}
-                  type="button"
-                >
-                  MAX
-                </button>
+                }} aria-label="Copy TAOT contract address">{contractCopied ? 'Copied' : 'Copy'}</button>
               </div>
-            </label>
+              <code className="contract-address">{TOKEN_ADDRESS}</code>
+              <div className="explorer-links">
+                {bridgeNetworks.map((network) => (
+                  <a key={network.id} href={`${network.explorerUrl}/token/${TOKEN_ADDRESS}`} target="_blank" rel="noreferrer">
+                    {network.explorerName} <span aria-hidden="true">↗</span>
+                  </a>
+                ))}
+              </div>
+            </section>
+          </div>
 
-            <label className="field field--mirror">
-              <span>Destination amount</span>
-              <input
-                className="input--mirror"
-                placeholder="0.00"
-                readOnly
-                tabIndex={-1}
-                type="text"
-                value={amount}
-              />
-            </label>
-
-            <label className="field">
-              <span>Destination address</span>
-              <input
-                disabled={controlsDisabled}
-                onChange={(event) => setRecipient(event.target.value)}
-                placeholder="0x..."
-                type="text"
-                value={recipient}
-              />
-            </label>
-
-            {!walletConnectConfigured && (
-              <p className="note">
-                Add `VITE_WALLETCONNECT_PROJECT_ID` before going live, otherwise
-                WalletConnect-based wallets will not initialize correctly.
-              </p>
-            )}
-
-            {(formError || relayError) && (
-              <p className="error-banner">{formError || relayError}</p>
-            )}
-
-            <button
-              className="primary-button"
-              disabled={controlsDisabled}
-              type="submit"
-            >
-              {isWriting || isSigning || isSwitching ? bridgeButtonLabel : bridgeButtonLabel}
-            </button>
-          </form>
-        </section>
+          <section className="bridge-panel panel" aria-labelledby="transfer-title">
+            <header className="transfer-heading">
+              <h2 id="transfer-title">Transfer TAOT</h2>
+              {isConnected && <ConnectButton showBalance={false} chainStatus="none" />}
+            </header>
+            <form className="bridge-form" onSubmit={handleSubmit}>
+              <div className="route-row" aria-label="Transfer route">
+                <div className="route-network">
+                  <span className="field-caption">From</span>
+                  <strong>{source.name}</strong>
+                </div>
+                <button className="route-reverse" type="button" disabled={busy} onClick={reverseRoute} aria-label="Reverse bridge direction">⇄</button>
+                <div className="route-network">
+                  <span className="field-caption">To</span>
+                  <strong>{destination.name}</strong>
+                </div>
+              </div>
+              <div className="field">
+                <div className="field-header">
+                  <label htmlFor="bridge-amount">Amount to send</label>
+                  {balance !== undefined && <span className="balance" title={`${formatUnits(balance, TOKEN_DECIMALS)} TAOT`}>
+                    Balance {formatBalance(balance)} TAOT
+                  </span>}
+                </div>
+                <div className="amount-input">
+                  <input id="bridge-amount" inputMode="decimal" autoComplete="off" value={amount}
+                    onChange={(event) => setAmount(event.target.value)} placeholder="0.00" disabled={busy} />
+                  <span><img src={logoUrl} alt="" width="22" height="22" /> TAOT</span>
+                </div>
+                <div className="quick-fill-row" aria-label="Fill from balance">
+                  {percentages.map((percentage) => (
+                    <button key={percentage} className="ghost-button" disabled={busy || !balance} type="button"
+                      onClick={() => setAmount(formatUnits((balance ?? 0n) * BigInt(percentage) / 100n, TOKEN_DECIMALS))}>
+                      {percentage === 100 ? 'Max' : `${percentage}%`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="bridge-recipient">Destination address</label>
+                <input id="bridge-recipient" className="recipient-input" placeholder="0x…" autoComplete="off"
+                  value={recipient ?? address ?? ''} onChange={(event) => setRecipient(event.target.value)} disabled={busy} />
+                {recipient !== null && address && <button className="text-button" type="button" disabled={busy}
+                  onClick={() => setRecipient(null)}>Use connected wallet</button>}
+              </div>
+              <div className="arrival-row">
+                <span>You receive on {destination.name}</span>
+                <strong>{formatUnits(rawAmount ?? 0n, TOKEN_DECIMALS)} TAOT</strong>
+              </div>
+              {!relayConfig && <p className="note" role="status">
+                {relayUrl ? 'Waiting for the TAOT relay. Transfers are paused while it is unavailable.' : 'The TAOT relay is offline. Transfers are currently paused.'}
+              </p>}
+              {formError && <p className="error-banner" role="alert">{formError}</p>}
+              <button className="primary-button" type="submit" disabled={busy || (isConnected && !wrongNetwork && !relayConfig)}>
+                {actionLabel}
+              </button>
+            </form>
+            {request && <StatusPanel
+              request={request}
+              requestId={requestId}
+              relayRecord={relayRecord}
+              relayError={relayError}
+              phase={phase}
+              onRetry={signedRequest ? () => void submitToRelay(signedRequest.message, signedRequest.signature) : undefined}
+            />}
+          </section>
+        </div>
+        <footer className="footer">
+          <a href="https://buytaot.com/">The America Only Token</a>
+          <a href="https://buytaot.com/privacy/">Privacy</a>
+        </footer>
       </main>
-      <div className="footer-note">Copyright MAGA Bitcoin 2026</div>
     </div>
   );
 }
 
-function isValidPositiveAmount(value: string, decimals: number) {
-  try {
-    return parseUnits(value, decimals) > 0n;
-  } catch {
-    return false;
+function parseAmount(value: string) {
+  const trimmed = value.trim();
+  if (!/^(?:\d+\.?\d*|\.\d+)$/.test(trimmed) || (trimmed.split('.')[1]?.length ?? 0) > TOKEN_DECIMALS) {
+    return null;
   }
+  return parseUnits(trimmed, TOKEN_DECIMALS);
 }
 
-function fillAmountFromBalance(
-  percentage: 25 | 50 | 75 | 'max',
-  rawBalance: bigint,
-  decimals: number | undefined,
-  setAmount: (value: string) => void,
-) {
-  if (decimals === undefined) {
-    return;
-  }
-
-  const nextRawAmount =
-    percentage === 'max'
-      ? rawBalance
-      : (rawBalance * BigInt(percentage)) / 100n;
-
-  setAmount(formatInputAmount(nextRawAmount, decimals));
+function formatBalance(balance: bigint) {
+  const [whole, fraction] = formatUnits(balance, TOKEN_DECIMALS).split('.');
+  const visibleFraction = fraction?.slice(0, 6).replace(/0+$/, '');
+  if (balance > 0n && whole === '0' && !visibleFraction) return '<0.000001';
+  return `${BigInt(whole).toLocaleString('en-US')}${visibleFraction ? `.${visibleFraction}` : ''}`;
 }
 
-function isRouteMatch(
-  value:
-    | {
-        destinationChainId: number;
-        sourceChainId: number;
-      }
-    | null,
-  route: ReturnType<typeof getRoute>,
-) {
-  if (!value) {
-    return false;
-  }
-
-  return (
-    value.sourceChainId === route.sourceChainId &&
-    value.destinationChainId === route.destinationChainId
-  );
-}
-
-function formatInputAmount(value: bigint, decimals: number) {
-  const formatted = formatUnits(value, decimals);
-
-  if (!formatted.includes('.')) {
-    return formatted;
-  }
-
-  return formatted.replace(/(\.\d*?[1-9])0+$|\.0*$/, '$1');
-}
-
-function toErrorMessage(error: unknown) {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  return 'Something went wrong.';
+function errorMessage(error: unknown) {
+  if (error instanceof BaseError) return error.shortMessage;
+  return error instanceof Error ? error.message : 'The bridge request failed.';
 }
 
 export default App;

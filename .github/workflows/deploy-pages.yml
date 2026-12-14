@@ -34,95 +34,25 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Write Vite env file
+      - name: Build site
         env:
-          ENV_SECRET: ${{ secrets.ENV }}
-          ENV_VAR: ${{ vars.ENV }}
-          ENV_BLOB_SECRET: ${{ secrets.ENV_BLOB }}
-          ENV_BLOB_VAR: ${{ vars.ENV_BLOB }}
-          INPUT_VITE_WALLETCONNECT_PROJECT_ID: ${{ secrets.VITE_WALLETCONNECT_PROJECT_ID != '' && secrets.VITE_WALLETCONNECT_PROJECT_ID || vars.VITE_WALLETCONNECT_PROJECT_ID || 'c642c78cac7906ea598d9f721d1f2bee' }}
-          INPUT_VITE_ETHEREUM_RPC_URL: ${{ secrets.VITE_ETHEREUM_RPC_URL != '' && secrets.VITE_ETHEREUM_RPC_URL || vars.VITE_ETHEREUM_RPC_URL }}
-          INPUT_VITE_ETHEREUM_FALLBACK_RPC_URL: ${{ secrets.VITE_ETHEREUM_FALLBACK_RPC_URL != '' && secrets.VITE_ETHEREUM_FALLBACK_RPC_URL || vars.VITE_ETHEREUM_FALLBACK_RPC_URL }}
-          INPUT_VITE_BASE_RPC_URL: ${{ secrets.VITE_BASE_RPC_URL != '' && secrets.VITE_BASE_RPC_URL || vars.VITE_BASE_RPC_URL }}
-          INPUT_VITE_BASE_FALLBACK_RPC_URL: ${{ secrets.VITE_BASE_FALLBACK_RPC_URL != '' && secrets.VITE_BASE_FALLBACK_RPC_URL || vars.VITE_BASE_FALLBACK_RPC_URL }}
-          INPUT_VITE_ETHEREUM_TOKEN_ADDRESS: ${{ secrets.VITE_ETHEREUM_TOKEN_ADDRESS != '' && secrets.VITE_ETHEREUM_TOKEN_ADDRESS || vars.VITE_ETHEREUM_TOKEN_ADDRESS || '0x3898257dd2cd6d2a3b6e3435f73568a725262b9b' }}
-          INPUT_VITE_BASE_TOKEN_ADDRESS: ${{ secrets.VITE_BASE_TOKEN_ADDRESS != '' && secrets.VITE_BASE_TOKEN_ADDRESS || vars.VITE_BASE_TOKEN_ADDRESS || '0x3898257dd2cd6d2a3b6e3435f73568a725262b9b' }}
-          INPUT_VITE_RELAYER_URL: ${{ secrets.VITE_RELAYER_URL != '' && secrets.VITE_RELAYER_URL || vars.VITE_RELAYER_URL }}
-          INPUT_VITE_BRIDGE_OPERATOR_ADDRESS: ${{ secrets.VITE_BRIDGE_OPERATOR_ADDRESS != '' && secrets.VITE_BRIDGE_OPERATOR_ADDRESS || vars.VITE_BRIDGE_OPERATOR_ADDRESS }}
-          INPUT_VITE_BRIDGE_REQUEST_TTL_SECONDS: ${{ secrets.VITE_BRIDGE_REQUEST_TTL_SECONDS != '' && secrets.VITE_BRIDGE_REQUEST_TTL_SECONDS || vars.VITE_BRIDGE_REQUEST_TTL_SECONDS }}
-        run: |
-          : > .env.production
-
-          if [ -n "$ENV_SECRET" ]; then
-            printf '%s\n' "$ENV_SECRET" >> .env.production
-          elif [ -n "$ENV_VAR" ]; then
-            printf '%s\n' "$ENV_VAR" >> .env.production
-          elif [ -n "$ENV_BLOB_SECRET" ]; then
-            printf '%s\n' "$ENV_BLOB_SECRET" >> .env.production
-          elif [ -n "$ENV_BLOB_VAR" ]; then
-            printf '%s\n' "$ENV_BLOB_VAR" >> .env.production
-          fi
-
-          append_if_set() {
-            local key="$1"
-            local value="$2"
-            if [ -n "$value" ]; then
-              printf '%s=%s\n' "$key" "$value" >> .env.production
-            fi
-          }
-
-          append_if_set VITE_WALLETCONNECT_PROJECT_ID "${INPUT_VITE_WALLETCONNECT_PROJECT_ID}"
-          append_if_set VITE_ETHEREUM_RPC_URL "${INPUT_VITE_ETHEREUM_RPC_URL}"
-          append_if_set VITE_ETHEREUM_FALLBACK_RPC_URL "${INPUT_VITE_ETHEREUM_FALLBACK_RPC_URL}"
-          append_if_set VITE_BASE_RPC_URL "${INPUT_VITE_BASE_RPC_URL}"
-          append_if_set VITE_BASE_FALLBACK_RPC_URL "${INPUT_VITE_BASE_FALLBACK_RPC_URL}"
-          append_if_set VITE_ETHEREUM_TOKEN_ADDRESS "${INPUT_VITE_ETHEREUM_TOKEN_ADDRESS}"
-          append_if_set VITE_BASE_TOKEN_ADDRESS "${INPUT_VITE_BASE_TOKEN_ADDRESS}"
-          append_if_set VITE_RELAYER_URL "${INPUT_VITE_RELAYER_URL}"
-          append_if_set VITE_BRIDGE_OPERATOR_ADDRESS "${INPUT_VITE_BRIDGE_OPERATOR_ADDRESS}"
-          append_if_set VITE_BRIDGE_REQUEST_TTL_SECONDS "${INPUT_VITE_BRIDGE_REQUEST_TTL_SECONDS}"
-
-      - name: Validate build env
+          VITE_WALLETCONNECT_PROJECT_ID: ${{ secrets.VITE_WALLETCONNECT_PROJECT_ID || vars.VITE_WALLETCONNECT_PROJECT_ID }}
+          VITE_BASE_RPC_URL: ${{ vars.VITE_BASE_RPC_URL }}
+          VITE_BASE_FALLBACK_RPC_URL: ${{ vars.VITE_BASE_FALLBACK_RPC_URL }}
+          VITE_ROBINHOOD_RPC_URL: ${{ vars.VITE_ROBINHOOD_RPC_URL }}
+          VITE_ROBINHOOD_FALLBACK_RPC_URL: ${{ vars.VITE_ROBINHOOD_FALLBACK_RPC_URL }}
+          VITE_RELAYER_URL: ${{ secrets.VITE_RELAYER_URL || vars.VITE_RELAYER_URL }}
         run: |
           node --input-type=module <<'EOF'
-          import fs from 'node:fs';
-
-          const envFile = '.env.production';
-          const parsed = {};
-
-          if (fs.existsSync(envFile)) {
-            for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
-              const trimmed = line.trim();
-              if (!trimmed || trimmed.startsWith('#')) continue;
-              const separatorIndex = trimmed.indexOf('=');
-              if (separatorIndex === -1) continue;
-              const key = trimmed.slice(0, separatorIndex).trim();
-              const value = trimmed.slice(separatorIndex + 1).trim();
-              parsed[key] = value;
-            }
+          const { VITE_RELAYER_URL, VITE_WALLETCONNECT_PROJECT_ID } = process.env;
+          if (!VITE_RELAYER_URL || new URL(VITE_RELAYER_URL).protocol !== 'https:') {
+            throw new Error('Set VITE_RELAYER_URL to the HTTPS URL of the TAOT relay.');
           }
-
-          const getValue = (key) => process.env[key] || parsed[key] || '';
-          const requiredKeys = [
-            'VITE_WALLETCONNECT_PROJECT_ID',
-            'VITE_ETHEREUM_TOKEN_ADDRESS',
-            'VITE_BASE_TOKEN_ADDRESS',
-            'VITE_RELAYER_URL',
-            'VITE_BRIDGE_REQUEST_TTL_SECONDS',
-          ];
-
-          const missingKeys = requiredKeys.filter((key) => !getValue(key));
-
-          if (missingKeys.length > 0) {
-            console.error(`Missing required Vite build variables: ${missingKeys.join(', ')}`);
-            process.exit(1);
+          if (!VITE_WALLETCONNECT_PROJECT_ID?.trim()) {
+            throw new Error('Set VITE_WALLETCONNECT_PROJECT_ID for bridge.buytaot.com.');
           }
-
-          console.log(`Validated Vite build env for: ${requiredKeys.join(', ')}`);
           EOF
-
-      - name: Build site
-        run: npm run build
+          npm run build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
