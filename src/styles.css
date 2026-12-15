@@ -167,7 +167,10 @@ h1 {
 .route-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: center; }
 .route-network {
   display: grid;
-  align-content: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-self: stretch;
+  align-content: start;
+  align-items: center;
   gap: 5px;
   min-height: 70px;
   padding: 10px 12px;
@@ -184,7 +187,8 @@ h1 {
   text-transform: uppercase;
 }
 
-.route-network strong { font-size: 0.92rem; }
+.route-network strong { grid-column: 1 / -1; font-size: 0.92rem; }
+.route-logo { display: block; width: 24px; height: 24px; border-radius: 50%; object-fit: contain; }
 .route-reverse, .ghost-button {
   border: 1px solid var(--line);
   border-radius: 999px;

@@ -18,7 +18,9 @@ import {
   useSwitchChain,
   useWriteContract,
 } from 'wagmi';
-import { bridgeNetworks, TOKEN_ADDRESS, TOKEN_DECIMALS, TOKEN_SYMBOL } from '../shared/bridge.js';
+import { baseNetwork, bridgeNetworks, robinhoodNetwork, TOKEN_ADDRESS, TOKEN_DECIMALS, TOKEN_SYMBOL } from '../shared/bridge.js';
+import coinbaseLogo from './assets/coinbase.png';
+import robinhoodLogo from './assets/robinhood.png';
 import { StatusPanel } from './components/StatusPanel';
 import {
   buildBridgeTypedData,
@@ -36,6 +38,10 @@ import {
 
 const relayUrl = getRelayBaseUrl();
 const logoUrl = `${import.meta.env.BASE_URL}taot.png`;
+const networkLogos = {
+  [baseNetwork.id]: coinbaseLogo,
+  [robinhoodNetwork.id]: robinhoodLogo,
+};
 const percentages = [25, 50, 75, 100];
 
 function App() {
@@ -333,11 +339,13 @@ function App() {
               <div className="route-row" aria-label="Transfer route">
                 <div className="route-network">
                   <span className="field-caption">From</span>
+                  <img className="route-logo" src={networkLogos[source.id]} alt="" />
                   <strong>{source.name}</strong>
                 </div>
                 <button className="route-reverse" type="button" disabled={busy} onClick={reverseRoute} aria-label="Reverse bridge direction">⇄</button>
                 <div className="route-network">
                   <span className="field-caption">To</span>
+                  <img className="route-logo" src={networkLogos[destination.id]} alt="" />
                   <strong>{destination.name}</strong>
                 </div>
               </div>
